@@ -1,0 +1,36 @@
+{
+  "id": "cua-computer-use",
+  "name": "Cua Computer Use",
+  "version": "0.3.0",
+  "type": "tool",
+  "qwenpaw_version": {
+    "min": "2.3.0",
+    "max": "2.99.0"
+  },
+  "sdk": {
+    "version": "1.2.0",
+    "capabilities": ["tools", "prompts", "logging"]
+  },
+  "description": "基于开源 Cua Driver 原生运行时的桌面自动化工具（AX 优先、默认后台投递、失败可自动升级前台、按会话隔离）。安装时自动装好 cua-driver 依赖，无需外部 Python。支持 Windows、macOS、Linux（glibc）。",
+  "description_i18n": {
+    "zh-CN": "基于开源 Cua Driver 原生运行时的桌面自动化工具（AX 优先、默认后台投递、失败可自动升级前台、按会话隔离）。安装时自动装好 cua-driver 依赖，无需外部 Python。支持 Windows、macOS、Linux（glibc）。",
+    "en-US": "Desktop GUI automation via the open-source Cua Driver native runtime (AX-first, background delivery with automatic foreground fallback, per-session isolation). Dependencies are installed automatically; no external Python required. Supports Windows, macOS, and Linux (glibc)."
+  },
+  "author": "OneSixth",
+  "entry": {
+    "backend": "plugin.py"
+  },
+  "dependencies": [
+    "cua-driver>=0.73.7",
+    "Pillow>=10.0.0"
+  ],
+  "meta": {
+    "tools": [
+      {
+        "name": "cua_computer_use",
+        "description": "用 Cua Driver 操作已授权的桌面应用：列出应用/窗口、观察无障碍树与截图、点击/输入/滚动（高层 act/find 可按语义定位），默认后台投递、失败可自动升级前台、按会话隔离。",
+        "icon": "screen"
+      }
+    ]
+  }
+}

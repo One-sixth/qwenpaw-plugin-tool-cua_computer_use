@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+_sdk_test_root/
+_sdk_e2e_root/
+*.bak
