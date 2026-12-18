@@ -87,4 +87,5 @@ QwenPaw 桌面自动化工具插件，提供 `cua_computer_use` 工具。基于�
 
 - 项目身份对外用通用词，不挂 ZCode/智谱/Tauri 品牌；出处写知识库，不写进插件公开文档。
 - 修改后先 validate + 本地实测，热装前确认仓库源码而非装机旧版。
+- 发版必带插件包：release 除 notes 外必须上传一个可安装 zip（命名 `qwenpaw-plugin-tool-cua_computer_use-<版本>.zip`），否则用户从 release 装不了。打包用 Python zipfile 按 `git ls-files -z` 原始相对路径写、正斜杠、无顶层目录、保留 `tests/` 层级；`Compress-Archive` 会拍平目录致 Zip Slip 拒装，禁用。v0.3.0 首版曾漏附，已补。
 
