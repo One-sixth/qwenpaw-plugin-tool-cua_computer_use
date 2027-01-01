@@ -1,7 +1,7 @@
 {
   "id": "cua-computer-use",
   "name": "Cua Computer Use",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "type": "tool",
   "qwenpaw_version": {
     "min": "2.3.0",
@@ -11,10 +11,10 @@
     "version": "1.2.0",
     "capabilities": ["tools", "skills", "logging"]
   },
-  "description": "基于开源 Cua Driver 原生运行时的桌面自动化工具（AX 优先、默认后台投递、失败可自动升级前台、按会话隔离）。安装时自动装好 cua-driver 依赖，无需外部 Python。支持 Windows、macOS、Linux（glibc）。",
+  "description": "基于开源 Cua Driver 原生运行时的桌面自动化工具（AX 优先、默认后台投递、失败可自动升级前台、按会话隔离）。桌面端安装时自动装好 cua-driver 依赖，CLI 模式需预先在 qwenpaw 环境装好。支持 Windows、macOS、Linux（glibc）。",
   "description_i18n": {
-    "zh-CN": "基于开源 Cua Driver 原生运行时的桌面自动化工具（AX 优先、默认后台投递、失败可自动升级前台、按会话隔离）。安装时自动装好 cua-driver 依赖，无需外部 Python。支持 Windows、macOS、Linux（glibc）。",
-    "en-US": "Desktop GUI automation via the open-source Cua Driver native runtime (AX-first, background delivery with automatic foreground fallback, per-session isolation). Dependencies are installed automatically; no external Python required. Supports Windows, macOS, and Linux (glibc)."
+    "zh-CN": "基于开源 Cua Driver 原生运行时的桌面自动化工具（AX 优先、默认后台投递、失败可自动升级前台、按会话隔离）。桌面端安装时自动装好 cua-driver 依赖，CLI 模式需预先在 qwenpaw 环境装好。支持 Windows、macOS、Linux（glibc）。",
+    "en-US": "Desktop GUI automation via the open-source Cua Driver native runtime (AX-first, background delivery with automatic foreground fallback, per-session isolation). Desktop installs dependencies automatically; CLI requires preinstalling them in the qwenpaw environment. Supports Windows, macOS, and Linux (glibc)."
   },
   "author": "OneSixth",
   "entry": {
@@ -28,7 +28,7 @@
     "tools": [
       {
         "name": "cua_computer_use",
-        "description": "用 Cua Driver 操作已授权的桌面应用：列出应用/窗口、观察无障碍树与截图、点击/输入/滚动（高层 act/find 可按语义定位），默认后台投递、失败可自动升级前台、按会话隔离。",
+        "description": "用 Cua Driver 操作已授权的桌面应用（AX 优先、默认后台投递、失败可自动升级前台、按会话隔离）。高层动作 act/find/menu/launch/layout 可按元素名、菜单路径或应用名语义操作、无需手搓 token；低层 observe/click/type/key/hotkey/set_value/clipboard_* 等作逃逸口。",
         "icon": "screen"
       }
     ]

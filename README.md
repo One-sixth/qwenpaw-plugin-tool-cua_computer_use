@@ -9,9 +9,9 @@
 - **无需外部 Python、无需 Tauri 桌面端**：驱动是独立的原生包，由插件依赖自动安装到 QwenPaw 宿主环境，直接 import 使用
 - **新 SDK 插件**：走 QwenPaw SDK 1.2（声明式 `ToolSpec` / `SkillSpec`），工具调用带 `session_id`；操作指引是插件随附的 skill，随插件装卸自动安装/清理
 - **按会话隔离**：每个会话一个独立 driver 实例——同会话内观察拿到的 `element_token` 可跨调用复用，不同会话的 token/snapshot 互不可见（这是驱动的真实隔离边界；具名 session 本身不隔离 token）
-- **高层动作**：`act` / `find` 按元素名称或角色定位，自动完成"观察 → 定位 → 执行 → 复验"，不必手搓 token
+- **高层动作**：`find` / `act` 按元素名称或角色定位，自动完成"观察 → 定位 → 执行 → 复验"；`menu` / `launch` / `layout` 按菜单路径、应用名或窗口框架一次完成，不必手搓 token
 - **后台输入优先**：默认不激活窗口、不移动你的鼠标；仅当后台投递被应用丢弃时才短暂抢焦点（发完自动恢复），可用 `auto_foreground:false` 禁用
-- **截图一律 webp**：驱动原生只出 PNG，插件强制转 webp（同尺寸体积通常显著更小、取决于图像内容，避免 PNG 过大被截断），不提供格式选择；返回路径如 `cua_cu_<hash>_1.webp`
+- **观察截图默认 webp**：驱动默认写 PNG（另支持可选 JPEG），插件把 PNG 转 webp（同尺寸体积通常显著更小、取决于图像内容，避免 PNG 过大被截断）并保留 `capture_id` 坐标绑定；显式 `screenshot_format:"jpeg"` 逃逸口跳过转码、不铸 `capture_id`。PNG 路径如 `cua_cu_<hash>_1.webp`
 - **动作后复验**：驱动只保证"已下发"，结果靠重新观察确认，避免误判成功
 
 ## 安装
@@ -28,7 +28,7 @@
 | macOS | 13+（universal2） |
 | Linux | glibc（x86_64 / aarch64）；musl 发行版无预编译包 |
 
-Linux 注意：0.87.0 起在已验证合成器上默认开启原生 Wayland；未验证合成器仍需 `CUA_DRIVER_RS_ENABLE_WAYLAND=1` 才能枚举窗口。Wayland 下按窗口截图可能不可用（`surface_identity_unproven`），但无障碍树和元素索引动作正常。X11 会话无此限制。
+Linux 注意：0.87.0 起在已验证合成器上默认开启原生 Wayland；未验证合成器仍需 `CUA_DRIVER_RS_ENABLE_WAYLAND=1` 才能枚举窗口。Wayland 下按窗口截图可能不可用（`surface_identity_unproven`），树路径通常仍可读并尝试语义动作，但仍受合成器与前台权限限制。X11 会话无此限制。
 
 浏览器控制台、Docker 等无桌面会话的环境无法使用本工具。
 
@@ -69,12 +69,12 @@ get_window_state {...}             # 确认结果
 | 类别 | 动作 |
 |------|------|
 | 只读 | `list_apps`、`list_windows`、`observe`（整屏截图；带 pid/window_id 则按窗口）、`get_window_state`（指定窗口 UI树+截图）、`get_accessibility_tree`（仅树）、`list_tools` |
-| 输入 | `click`、`double_click`、`right_click`、`drag`、`hover`、`type`、`key`、`hotkey`、`scroll`、`set_value`、`launch_app`、`kill_app`、`set_window_frame`、`bring_to_front`、`clipboard_read`、`clipboard_write` |
+| 输入 | `click`、`double_click`、`right_click`、`drag`、`type`、`key`、`hotkey`、`scroll`、`set_value`、`launch_app`、`kill_app`、`set_window_frame`、`bring_to_front`、`clipboard_read`、`clipboard_write` |
 | 逃逸口 | 未封装的驱动工具直接把工具名作为 `action` 传入（如 `action="run_steps", params={"steps":[...]}`）；先用 `list_tools` 查当前驱动的实际工具清单 |
 
-参数要点：输入动作多数需要 `pid`（部分还要 `window_id`）；`key` 需 `key` 字符串、`hotkey` 需 `keys` 数组（插件自动转成驱动 `press_key` 的 key + modifiers）、`hover` 需窗口内 `x`/`y`、`set_value` 需 `value`；`clipboard_write` 用 `text`、`clipboard_read` 传 `include_text:true` 才返回文本。截图一律转 webp（驱动 PNG 铸造 `capture_id`，插件只改编码不改尺寸以保留坐标绑定）；观察动作可传 `max_image_dimension`（缩小长边；注意缩放后像素点击坐标需按比例换算）。逃逸口 `screenshot_format:"jpeg"` + `screenshot_quality` 可省编码但不铸 `capture_id`。
+参数要点：输入动作多数需要 `pid`（部分还要 `window_id`）；`key` 需 `key` 字符串、`hotkey` 需 `keys` 数组（插件自动转成驱动 `press_key` 的 key + modifiers，修饰键仅 ctrl/shift/alt/win 及常见别名）、`set_value` 需 `value`；`clipboard_write` 用 `text`、`clipboard_read` 传 `include_text:true` 才返回文本。观察截图默认 PNG→webp（驱动 PNG 铸造 `capture_id`，插件只改编码不改尺寸以保留坐标绑定）；观察动作可传 `max_image_dimension`（缩小长边；注意缩放后像素点击坐标需按比例换算）。逃逸口 `screenshot_format:"jpeg"` + `screenshot_quality`（1-95）跳过转码、不铸 `capture_id`；旧参数 `capture_mode` / `max_dimension` 已随 0.87.0 移除，传了会显式报错。`hover` 仅 `scope:"desktop"` + `delivery_mode:"foreground"` 可移动真实指针（坐标取 `get_desktop_state` 截图），默认 window-scope 在嵌入式运行时不可用。
 
-**前台投递（默认允许抢焦点）**：输入动作（含 `act`）一律先后台投递、不抢焦点；仅当驱动明确报 `background_unavailable`（后台输入被 Chrome/GTK/LibreOffice 等应用丢弃）时，**默认自动**用 `foreground` 重发一次——短暂抢焦点、发完驱动自动恢复原焦点，并在结果中标注。无需询问用户；只有显式传 `auto_foreground:false` 才禁用升级、直接把失败交回调用方。这是贴合驱动官方设计的"失败后升级"，不做预判式抢焦点。
+**前台投递（默认允许抢焦点）**：输入与菜单动作（含 `act`、高层 `menu` 的 `invoke_menu`）一律先后台投递、不抢焦点；仅当驱动明确报 `background_unavailable`（后台输入被 Chrome/GTK/LibreOffice 等应用丢弃，或菜单项只能打开菜单才可达）时，**默认自动**用 `foreground` 重发一次——短暂抢焦点、发完驱动自动恢复原焦点，并在结果中标注。无需询问用户；只有显式传 `auto_foreground:false` 才禁用升级、直接把失败交回调用方。这是贴合驱动官方设计的"失败后升级"，不做预判式抢焦点。
 
 **AX 边界**：`find`/`act` 按无障碍树里的元素名匹配，而树只暴露应用主动提供的界面结构、不等于屏幕所见（浏览器里非活动标签、被折叠按钮都不在树里）。匹配不到时报错会列出可操作元素，可换关键词或改用低层 `get_window_state` 看截图后按坐标点击。
 
@@ -84,8 +84,8 @@ get_window_state {...}             # 确认结果
 - 低层 click 只回 `Sent, effect not verified`，需再观察确认；高层 act 自带复验。
 - AX 树里没有的目标可用像素点击：低层 click 传 `x`/`y` + `pid`/`window_id`（配 `capture_id` 更准），用窗口内坐标；实测可后台投递、不抢焦点。
 - 报错带 `Next: ...` 时照着改（补 window_id、调 max_elements 等），别盲目重试。
-- `list_tools` 已瘦身成工具名清单（原始工具定义约 235KB 不会吐出）；驱动工具面随版本精简，逃逸口以 `list_tools` 实时清单为准。
-- 其它逃逸口工具可直接当 action 传：`invoke_menu`（优先用高层 `menu`）、`run_steps`（多动作一次跑完）、`hover`、`launch_app`、`kill_app`、`set_window_frame`（优先用高层 `layout`）、`bring_to_front`。光标叠加类工具（`set_agent_cursor` / `get_agent_cursor_state` / window-scope `hover`）需要叠加渲染器，嵌入式 SDK 运行时不可用。
+- `list_tools` 已瘦身成工具名清单（0.87.0 原始工具定义约 128 KB、37 个工具，不会吐出）；驱动工具面随版本精简，逃逸口以 `list_tools` 实时清单为准。
+- 其它逃逸口工具可直接当 action 传：`invoke_menu`（优先用高层 `menu`）、`run_steps`（多动作一次跑完）、`launch_app`、`kill_app`、`set_window_frame`（优先用高层 `layout`）、`bring_to_front`。`hover` 仅 `scope:"desktop"` + `delivery_mode:"foreground"` 移动真实指针，默认 window-scope 与光标叠加类工具（`set_agent_cursor` / `get_agent_cursor_state`）需要叠加渲染器，嵌入式 SDK 运行时不可用。
 
 操作指引通过 SDK `SkillSpec` 注册插件包内 `skills/cua-computer-use/SKILL.md`，随插件装卸自动安装/清理；系统提示词只出现 skill 名称与一行描述，正文按需加载，不常驻占用提示词。
 

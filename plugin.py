@@ -3,16 +3,17 @@
 
 通过开源 Cua Driver 原生运行时实现桌面自动化。设计要点：
 
-* driver 进程内常驻单例（不再每次 create/shutdown），snapshot / element_token
-  才能跨工具调用存活；每个 QwenPaw 会话对应驱动里的一个具名 session，
-  会话之间 token 互不干扰。
-* 低层动作（observe / click / type ...）原样映射到驱动工具，作逃逸口。
-* 高层动作 find / act 把「观察 → 语义定位 → 执行 → 复验」包成一次调用，
-  agent 不必手搓 element_token。
+* 每个 QwenPaw 会话持有一个独立常驻 CuaDriver 实例（不再每次 create/shutdown），
+  snapshot / element_token 才能跨工具调用存活；真实隔离边界是 driver 实例，
+  具名 session 仅作稳定标签，不隔离 token（实测推翻原假设）。
+* 低层动作（observe / click / type ...）映射到驱动工具，作逃逸口。
+* 高层动作 find / act / menu / launch / layout 把多步操作包成一次调用，
+  agent 不必手搓 element_token 或逐个拼低层工具。
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -52,7 +53,7 @@ class _DriverRuntime:
         # session_id -> driver 实例
         self._drivers: dict[str, Any] = {}
         self._started: set[str] = set()
-        self._lock = __import__("asyncio").Lock()  # 防止并发 acquire 重复建实例
+        self._lock = asyncio.Lock()  # 防止并发 acquire 重复建实例
 
     @staticmethod
     def session_label(session_id: str) -> str:
@@ -81,16 +82,21 @@ class _DriverRuntime:
                 self._started.add(label)
             return driver, label
 
-    async def invalidate(self, session_id: str) -> None:
+    async def invalidate(self, session_id: str, driver: Any = None) -> None:
         """该会话驱动报错后丢弃实例（snapshot/token 一起失效），下次重建。
 
+        传入 driver 时按对象身份校验：并发重建后不会误关掉新实例。
         优雅停止实例再丢弃，避免原生 driver 资源泄漏。
         """
-        driver = self._drivers.pop(session_id, None)
-        self._started.discard(self.session_label(session_id))
-        if driver is not None:
+        async with self._lock:
+            current = self._drivers.get(session_id)
+            if driver is not None and current is not driver:
+                return
+            self._drivers.pop(session_id, None)
+            self._started.discard(self.session_label(session_id))
+        if current is not None:
             try:
-                await driver.shutdown()
+                await current.shutdown()
             except Exception:  # noqa: BLE001
                 logger.exception("失效会话 %s 的 cua-driver 关闭失败", session_id)
 
@@ -99,15 +105,15 @@ class _DriverRuntime:
         return self._drivers.pop(session_id, None)
 
     async def close(self) -> None:
-        for sid in list(self._drivers):
-            driver = self.close_session(sid)
-            if driver is not None:
-                try:
-                    await driver.shutdown()
-                except Exception:  # noqa: BLE001
-                    logger.exception("关闭会话 %s 的 cua-driver 失败", sid)
-        self._drivers.clear()
-        self._started.clear()
+        async with self._lock:
+            drivers = list(self._drivers.items())
+            self._drivers.clear()
+            self._started.clear()
+        for sid, driver in drivers:
+            try:
+                await driver.shutdown()
+            except Exception:  # noqa: BLE001
+                logger.exception("关闭会话 %s 的 cua-driver 失败", sid)
 
 
 _RUNTIME = _DriverRuntime()
@@ -196,16 +202,32 @@ def render(data: Any) -> str:
 
 _OBSERVE_ACTIONS = (
     "observe",
-    "get_app_state",
     "get_desktop_state",
     "get_window_state",
     "get_accessibility_tree",
 )
+# 与 cua-driver 0.87.0 get_window_state 的 inputSchema.properties 对齐
 _OBS_KEYS = (
-    "pid", "window_id", "session", "query", "capture_mode", "display_only",
+    "pid", "window_id", "session", "query", "display_only", "full_output",
     "include_accessibility_tree", "include_screenshot", "max_depth",
-    "max_elements", "max_dimension", "max_image_dimension",
+    "max_elements", "max_image_dimension", "screenshot_format",
+    "screenshot_quality", "screenshot_out_file", "since", "timeout_ms",
+    "tree_format", "verbose",
 )
+# 0.87.0 已移除的旧观察参数：显式报错，不静默丢弃
+_OBS_LEGACY_KEYS = ("capture_mode", "max_dimension")
+
+
+def _check_obs_format_and_legacy(p: dict[str, Any]) -> str:
+    for k in _OBS_LEGACY_KEYS:
+        if k in p:
+            raise ValueError(f"观察参数 {k} 已随 cua-driver 0.87.0 移除，请改用 max_image_dimension")
+    fmt = str(p.get("screenshot_format") or "png").lower()
+    if fmt not in ("png", "jpeg"):
+        raise ValueError(f"不支持的 screenshot_format: {fmt}（仅 png / jpeg）")
+    return fmt
+
+
 _INPUT_TOOLS = {
     "click": "click", "double_click": "click", "right_click": "click",
     "drag": "drag", "type": "type_text", "type_text": "type_text",
@@ -215,6 +237,13 @@ _INPUT_TOOLS = {
     "clipboard_read": "clipboard_read", "clipboard_write": "clipboard_write",
     "launch_app": "launch_app", "kill_app": "kill_app",
     "set_window_frame": "set_window_frame", "bring_to_front": "bring_to_front",
+}
+_MOD_ALIASES = {
+    "control": "ctrl", "ctl": "ctrl",
+    "alt": "alt", "option": "alt",
+    "shift": "shift",
+    "win": "win", "windows": "win", "cmd": "win", "command": "win",
+    "meta": "win", "super": "win",
 }
 
 
@@ -230,11 +259,11 @@ def _next_shot_path(session_id: str) -> str:
 
 
 def _convert_shot(png_path: str) -> str:
-    """把驱动写出的 PNG 强制转成 webp（只改编码、不改尺寸，像素坐标不变）。
+    """把驱动写出的 PNG 转成 webp（只改编码、不改尺寸，像素坐标不变）。
 
-    驱动原生只写 PNG；插件一律转 webp（同尺寸体积通常显著更小，取决于图像内容），
-    不提供格式选择。仅当 Pillow 不可用/转码失败时软降级保留 PNG，
-    避免截图功能整体失效。
+    观察路径默认 PNG→webp（驱动 PNG 才铸 capture_id，坐标绑定保留）；
+    显式 `screenshot_format:"jpeg"` 逃逸口跳过本函数，驱动也不铸 capture_id。
+    仅当 Pillow 不可用/转码失败时软降级保留 PNG，避免截图功能整体失效。
     """
     if not os.path.exists(png_path):
         return png_path
@@ -268,6 +297,13 @@ def _attach_shot(data: dict[str, Any], png_path: str) -> dict[str, Any]:
     return data
 
 
+def _attach_jpeg_shot(data: dict[str, Any], jpeg_path: str) -> dict[str, Any]:
+    """JPEG 逃逸口：不转码、不铸 capture_id，仅补 screenshot_path 供展示。"""
+    if isinstance(data, dict) and os.path.exists(jpeg_path):
+        data["screenshot_path"] = jpeg_path
+    return data
+
+
 async def _call(driver: Any, tool: str, args: dict[str, Any]) -> Any:
     return _asdict(await driver.call_tool(tool, json.dumps(args, ensure_ascii=False)))
 
@@ -285,10 +321,11 @@ def _is_background_unavailable(data: Any) -> bool:
     return "background_unavailable" in code.lower()
 
 
-# 只有真正的输入工具才接受 delivery_mode；只读/逃逸口工具永不升级。
+# 只有接受 delivery_mode 的输入/菜单工具才允许自动升级前台；只读工具永不升级。
 _FOREGROUND_CAPABLE = {
     "click", "double_click", "right_click", "drag", "type", "type_text",
     "key", "press_key", "hotkey", "hover", "scroll", "set_value",
+    "invoke_menu",
 }
 
 
@@ -372,7 +409,8 @@ async def dispatch(
         return _slim_tools(await driver.list_tools_json())
 
     if action in _OBSERVE_ACTIONS:
-        by_window = action not in ("observe", "get_desktop_state", "get_app_state")
+        fmt = _check_obs_format_and_legacy(p)
+        by_window = action not in ("observe", "get_desktop_state")
         if action == "observe" and (p.get("pid") or p.get("window_id")):
             by_window = True
         if by_window:
@@ -386,17 +424,28 @@ async def dispatch(
             obs.setdefault("max_elements", 400)
             if action == "get_accessibility_tree":
                 obs["include_screenshot"] = False
+            if fmt == "jpeg":
+                if obs.get("include_screenshot", True) and "screenshot_out_file" not in obs:
+                    obs["screenshot_out_file"] = _next_shot_path(session_id).replace(".png", ".jpg")
+                data = await _call(driver, "get_window_state", obs)
+                return _attach_jpeg_shot(data, obs.get("screenshot_out_file", ""))
             path = _next_shot_path(session_id)
             if obs.get("include_screenshot", True):
                 obs["screenshot_out_file"] = path
             data = await _call(driver, "get_window_state", obs)
             return _attach_shot(data, path)
         # 整屏桌面观察
-        obs = {
-            k: v for k, v in args.items()
-            if k in ("session", "max_image_dimension", "screenshot_out_file")
-        }
+        desktop_keys = (
+            "session", "max_image_dimension", "screenshot_out_file",
+            "display_only", "metadata_only", "screenshot_format", "screenshot_quality",
+        )
+        obs = {k: v for k, v in args.items() if k in desktop_keys}
         obs["session"] = label
+        if obs.get("metadata_only") or fmt == "jpeg":
+            if fmt == "jpeg" and "screenshot_out_file" not in obs and not obs.get("metadata_only"):
+                obs["screenshot_out_file"] = _next_shot_path(session_id).replace(".png", ".jpg")
+            data = await _call(driver, "get_desktop_state", obs)
+            return _attach_jpeg_shot(data, obs.get("screenshot_out_file", ""))
         path = obs.get("screenshot_out_file") or _next_shot_path(session_id)
         obs["screenshot_out_file"] = path
         data = await _call(driver, "get_desktop_state", obs)
@@ -409,10 +458,26 @@ async def dispatch(
     elif action == "hotkey":
         # 0.87.0 移除 hotkey 工具：keys=["ctrl","t"] → press_key(key="t", modifiers=["ctrl"])
         keys = args.pop("keys", None)
-        if isinstance(keys, (list, tuple)) and keys:
-            args.setdefault("key", str(keys[-1]))
-            if len(keys) > 1:
-                args.setdefault("modifiers", [str(k) for k in keys[:-1]])
+        if keys is not None:
+            if (
+                not isinstance(keys, (list, tuple))
+                or not keys
+                or not all(isinstance(k, str) and k.strip() for k in keys)
+            ):
+                raise ValueError('hotkey 需要 params.keys（非空字符串数组，如 ["ctrl","t"]）')
+            if "key" in args or "modifiers" in args:
+                raise ValueError("hotkey 的 keys 与 key/modifiers 不能同时传")
+            norm = [k.strip().lower() for k in keys]
+            mods = list(dict.fromkeys(_MOD_ALIASES.get(m, m) for m in norm[:-1]))
+            key = norm[-1]
+            if key in _MOD_ALIASES or key in ("ctrl", "shift", "alt", "win"):
+                raise ValueError("hotkey 不能只传修饰键，末位须是主键")
+            bad = [m for m in mods if m not in ("ctrl", "shift", "alt", "win")]
+            if bad:
+                raise ValueError(f"hotkey 不支持修饰键 {bad}（仅 ctrl/shift/alt/win）")
+            args["key"] = key
+            if mods:
+                args["modifiers"] = mods
     tool = _INPUT_TOOLS.get(action, action)
     # auto_foreground 是插件级意图，不传给驱动；由 _call_input 决定是否升级
     auto_foreground = bool(args.pop("auto_foreground", True))
@@ -560,7 +625,9 @@ async def high_level(
 
 
 def _extract_windows(listing: Any) -> list[dict[str, Any]]:
-    """从 list_windows 的结构化字段里取出窗口记录。"""
+    """从 list_windows / launch_app 的结构化字段里取出窗口记录。"""
+    if isinstance(listing, dict) and isinstance(listing.get("windows"), list):
+        return [w for w in listing["windows"] if isinstance(w, dict)]
     raw = listing.get("structured_json") or listing.get("structuredJson") if isinstance(listing, dict) else None
     if isinstance(raw, str):
         try:
@@ -602,8 +669,8 @@ async def high_level_ext(
 
     if action == "launch":
         name, launch_path = p.get("name"), p.get("path")
-        if not name and not launch_path:
-            raise ValueError("launch 需要 params.name（应用名）或 params.path（可执行文件路径）")
+        if not name and not launch_path and not p.get("launch_path"):
+            raise ValueError("launch 需要 params.name（应用名）或 params.path/launch_path（可执行文件路径）")
         before = {(w.get("pid"), w.get("window_id")) for w in _extract_windows(
             await _call(driver, "list_windows", {"session": label})
         )}
@@ -612,18 +679,42 @@ async def high_level_ext(
             args["name"] = name
         if launch_path:
             args["path"] = launch_path
-        for k in ("bundle_id", "aumid", "urls", "additional_arguments", "start_minimized"):
+        for k in (
+            "bundle_id", "aumid", "urls", "additional_arguments", "start_minimized",
+            "launch_path", "creates_new_application_instance", "webkit_inspector_port",
+        ):
             if k in p:
                 args[k] = p[k]
         res = await _call(driver, "launch_app", args)
         err = _error_text(res)
         if err:
             raise ValueError(f"launch_app 失败: {err}")
-        new_windows = [
-            w for w in _extract_windows(await _call(driver, "list_windows", {"session": label}))
-            if (w.get("pid"), w.get("window_id")) not in before
-            and w.get("pid") and w.get("window_id")
-        ]
+        # 优先消费 launch_app 返回的 windows/pid；暂未开窗时按 pid 短轮询，
+        # 无 pid 只查一次全量窗口，避免把并发启动的别的窗口误算进来。
+        launched_windows = _extract_windows(res)
+        launched_pid = res.get("pid") if isinstance(res, dict) else None
+        if launched_windows:
+            new_windows = [
+                w for w in launched_windows
+                if w.get("pid") and w.get("window_id")
+            ]
+        else:
+            attempts = 4 if launched_pid else 1
+            new_windows = []
+            for attempt in range(attempts):
+                list_args = {"session": label}
+                if launched_pid:
+                    list_args["pid"] = launched_pid
+                cur = _extract_windows(await _call(driver, "list_windows", list_args))
+                new_windows = [
+                    w for w in cur
+                    if (w.get("pid"), w.get("window_id")) not in before
+                    and w.get("pid") and w.get("window_id")
+                    and (not launched_pid or w.get("pid") == launched_pid)
+                ]
+                if new_windows or attempt == attempts - 1:
+                    break
+                await asyncio.sleep(0.15)
         lines = [
             f"- {w.get('app_name') or w.get('app') or '?'} (pid {w.get('pid')}) "
             f"\"{w.get('title', '?')}\" [window_id: {w.get('window_id')}]"
@@ -666,7 +757,10 @@ async def _handler(call: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             is_error=True,
         )
 
-    session_id = call.session_id or "default"
+    session_id = call.session_id
+    if not session_id:
+        return ToolResult.text("ERROR: session_id 不能为空", is_error=True)
+    driver = None
     try:
         driver, label = await _RUNTIME.acquire(session_id)
         if action in ("find", "act"):
@@ -685,8 +779,9 @@ async def _handler(call: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             f"ERROR [{action}]: {type(exc).__name__}: {exc}", is_error=True
         )
     except Exception as exc:  # noqa: BLE001
-        # 驱动侧异常才可能意味着 runtime/session 失效：丢弃以便下次重建
-        await _RUNTIME.invalidate(session_id)
+        # 驱动侧异常才可能意味着 runtime/session 失效：按实例身份丢弃以便重建，
+        # 不误关并发中新 acquire 的 driver。
+        await _RUNTIME.invalidate(session_id, driver)
         return ToolResult.text(
             f"ERROR [{action}]: {type(exc).__name__}: {exc}", is_error=True
         )
@@ -699,9 +794,9 @@ async def _handler(call: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         if "unknown tool" in str(detail).lower():
             msg += (
                 "\n可用插件动作：高层 find/act/menu/launch/layout；只读 list_apps/list_windows/"
-                "observe/get_window_state/get_accessibility_tree/list_tools；"
-                "输入 click/double_click/right_click/drag/hover/type/key/hotkey/scroll/set_value/"
-                "launch_app/kill_app/set_window_frame/bring_to_front；"
+                "observe/get_desktop_state/get_window_state/get_accessibility_tree/list_tools；"
+                "输入 click/double_click/right_click/drag/type/key/hotkey/scroll/set_value/"
+                "launch_app/kill_app/set_window_frame/bring_to_front（hover 仅 desktop scope 可移动真实指针）；"
                 "剪贴板 clipboard_read/clipboard_write。其它未封装的驱动工具可用原名直接作 action 传入，"
                 "用 list_tools 查实时清单。"
             )
@@ -740,7 +835,7 @@ class CuaComputerUsePlugin:
                 description=(
                     "用 Cua Driver 操作已授权的桌面应用（AX 优先、默认后台投递、失败可自动升级前台、按会话隔离）。"
                     "高层动作 act/find/menu/launch/layout 可按元素名、菜单路径或应用名语义操作、无需手搓 token；"
-                    "低层动作 observe/click/hover/type/key/hotkey/set_value/clipboard_* 等作逃逸口。"
+                    "低层 observe/click/type/key/hotkey/set_value/clipboard_* 等作逃逸口。"
                 ),
                 input_schema=_action_schema(),
                 handler=_handler,

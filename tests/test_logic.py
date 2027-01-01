@@ -681,3 +681,167 @@ def test_resolve_window_prefers_windows_with_app_name():
     with pytest.raises(P.AmbiguousWindow) as ei:
         asyncio.run(P._resolve_window(D(), "l", {"pid": 1}))
     assert "msedge.exe" in str(ei.value) and "?" not in str(ei.value)
+
+
+# ---------------- 0.87.0 工具面适配与复审回归 ----------------
+
+
+def test_menu_auto_foreground_on_background_unavailable():
+    """invoke_menu 报 background_unavailable 时须自动升级 foreground 重发。"""
+    class MenuDriver(FakeDriver):
+        def __init__(self):
+            super().__init__()
+            self.menu_calls = []
+
+        async def call_tool(self, tool, arguments_json):
+            args = json.loads(arguments_json)
+            if tool == "invoke_menu":
+                self.menu_calls.append(args)
+                if len(self.menu_calls) == 1:
+                    return {
+                        "is_error": True,
+                        "error_code": "background_unavailable",
+                        "text": "menu item requires opening a menu",
+                    }
+                return {"text": "menu invoked"}
+            return await super().call_tool(tool, arguments_json)
+
+    d = MenuDriver()
+    out = asyncio.run(P.high_level_ext(d, "label", "sess", "menu", {"path": ["File", "Save"]}))
+    assert len(d.menu_calls) == 2
+    assert d.menu_calls[0].get("delivery_mode") is None
+    assert d.menu_calls[1]["delivery_mode"] == "foreground"
+    assert "已自动升级为前台投递" in out
+
+
+def test_obs_rejects_0_87_removed_params():
+    """0.87.0 已移除的观察参数须显式报错，不静默丢弃也不直透驱动。"""
+    for key in ("capture_mode", "max_dimension"):
+        with pytest.raises(ValueError, match=key):
+            asyncio.run(P.dispatch(FakeDriver(), "label", "sess", "get_window_state", {
+                "pid": 1, "window_id": 2, key: "old",
+            }))
+
+
+def test_obs_png_path_keeps_capture_id_and_converts_to_webp():
+    """默认 PNG 观察路径：转 webp、删原 PNG、保留 capture_id 坐标绑定。"""
+    from PIL import Image
+
+    class ShotDriver(FakeDriver):
+        def __init__(self):
+            super().__init__()
+            self.shot_path = None
+
+        async def call_tool(self, tool, arguments_json):
+            args = json.loads(arguments_json)
+            res = await super().call_tool(tool, arguments_json)
+            if tool == "get_window_state":
+                path = args["screenshot_out_file"]
+                self.shot_path = path
+                Image.new("RGB", (2, 2), "blue").save(path, "PNG")
+                return {"text": f"tree\ncapture_id=cap123\nscreenshot written to {path}"}
+            return res
+
+    d = ShotDriver()
+    data = asyncio.run(P.dispatch(d, "label", "sess", "get_window_state", {"pid": 1, "window_id": 2}))
+    assert data["screenshot_path"].endswith(".webp")
+    assert P.os.path.exists(data["screenshot_path"])
+    assert not P.os.path.exists(d.shot_path)
+    text = P.render(data)
+    assert "capture_id=cap123" in text
+    assert "screenshot written to" not in data["text"]
+    assert ".png" not in data["text"]
+
+
+def test_obs_jpeg_escape_hatch_skips_webp_and_capture_id(tmp_path, monkeypatch):
+    """显式 JPEG 逃逸口：透传参数、跳过转码，驱动不铸 capture_id。"""
+    def forbid_convert(_path):
+        raise AssertionError("JPEG 逃逸口不应触发 webp 转码")
+
+    monkeypatch.setattr(P, "_convert_shot", forbid_convert)
+
+    class JpegDriver(FakeDriver):
+        async def call_tool(self, tool, arguments_json):
+            args = json.loads(arguments_json)
+            res = await super().call_tool(tool, arguments_json)
+            if tool == "get_window_state":
+                Path(args["screenshot_out_file"]).write_bytes(b"jpeg-bytes")
+                return {"text": f"tree\nscreenshot written to {args['screenshot_out_file']}"}
+            return res
+
+    d = JpegDriver()
+    data = asyncio.run(P.dispatch(d, "label", "sess", "get_window_state", {
+        "pid": 1, "window_id": 2, "screenshot_format": "jpeg", "screenshot_quality": 70,
+    }))
+    tool, args = d.calls[-1]
+    assert tool == "get_window_state"
+    assert args["screenshot_format"] == "jpeg" and args["screenshot_quality"] == 70
+    assert data["screenshot_path"].endswith(".jpg")
+    assert "capture_id" not in P.render(data)
+
+
+def test_hotkey_validation_and_alias_normalization():
+    """hotkey 冲突/空键/纯修饰键显式报错；别名归一、修饰键去重且不泄漏 keys。"""
+    d = FakeDriver()
+    with pytest.raises(ValueError, match="不能同时传"):
+        asyncio.run(P.dispatch(d, "label", "sess", "hotkey", {
+            "pid": 1, "keys": ["ctrl", "t"], "modifiers": ["alt"],
+        }))
+    with pytest.raises(ValueError, match="不能只传修饰键"):
+        asyncio.run(P.dispatch(d, "label", "sess", "hotkey", {"pid": 1, "keys": ["ctrl", "shift"]}))
+    with pytest.raises(ValueError, match="非空字符串数组"):
+        asyncio.run(P.dispatch(d, "label", "sess", "hotkey", {"pid": 1, "keys": []}))
+    asyncio.run(P.dispatch(d, "label", "sess", "hotkey", {
+        "pid": 1, "keys": ["Control", "CMD", "control", "T"],
+    }))
+    tool, args = d.calls[-1]
+    assert tool == "press_key"
+    assert args["key"] == "t" and args["modifiers"] == ["ctrl", "win"]
+    assert "keys" not in args
+
+
+def test_runtime_invalidate_identity_guard_and_close(monkeypatch):
+    """身份校验：旧 driver 失效不误关新实例；close 关闭全部实例。"""
+    from types import SimpleNamespace
+
+    rt = P._DriverRuntime()
+
+    class D:
+        def __init__(self):
+            self.shutdown_calls = 0
+
+        async def shutdown(self):
+            self.shutdown_calls += 1
+
+    old, new, other = D(), D(), D()
+    rt._drivers["s1"] = new
+    rt._drivers["s2"] = other
+    asyncio.run(rt.invalidate("s1", old))
+    assert rt._drivers["s1"] is new and new.shutdown_calls == 0
+    asyncio.run(rt.close())
+    assert not rt._drivers and not rt._started
+    assert new.shutdown_calls == 1 and other.shutdown_calls == 1
+
+    # _handler 路由与失效策略：驱动异常带实例身份 invalidate，输入校验错误不 invalidate
+    inv = []
+
+    class CrashingDriver(FakeDriver):
+        async def call_tool(self, tool, arguments_json):
+            if tool == "invoke_menu":
+                raise RuntimeError("driver crashed")
+            return await super().call_tool(tool, arguments_json)
+
+    crash = CrashingDriver()
+    monkeypatch.setattr(P._RUNTIME, "acquire", lambda sid: asyncio.sleep(0, result=(crash, "label")))
+    async def fake_invalidate(sid, driver=None):
+        inv.append((sid, driver))
+    monkeypatch.setattr(P._RUNTIME, "invalidate", fake_invalidate)
+    ctx = SimpleNamespace(session_id="sess")
+    res = asyncio.run(P._handler(ctx, {"action": "menu", "params": {"path": ["File"]}}))
+    assert res.is_error and "RuntimeError" in str(res)
+    assert inv == [("sess", crash)]
+    res2 = asyncio.run(P._handler(ctx, {"action": "layout", "params": {"x": 0}}))
+    assert res2.is_error and "layout 需要" in str(res2)
+    assert len(inv) == 1
+    res3 = asyncio.run(P._handler(SimpleNamespace(session_id=""), {"action": "list_windows"}))
+    assert res3.is_error and "session_id" in str(res3)
