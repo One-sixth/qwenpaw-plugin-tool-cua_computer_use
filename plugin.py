@@ -209,10 +209,12 @@ _OBS_KEYS = (
 _INPUT_TOOLS = {
     "click": "click", "double_click": "click", "right_click": "click",
     "drag": "drag", "type": "type_text", "type_text": "type_text",
-    "key": "press_key", "press_key": "press_key", "hotkey": "hotkey",
-    "scroll": "scroll", "set_value": "set_value",
+    "key": "press_key", "press_key": "press_key", "hotkey": "press_key",
+    "hover": "hover", "scroll": "scroll", "set_value": "set_value",
     "list_apps": "list_apps", "list_windows": "list_windows",
     "clipboard_read": "clipboard_read", "clipboard_write": "clipboard_write",
+    "launch_app": "launch_app", "kill_app": "kill_app",
+    "set_window_frame": "set_window_frame", "bring_to_front": "bring_to_front",
 }
 
 
@@ -274,7 +276,7 @@ def _is_background_unavailable(data: Any) -> bool:
     """识别驱动的结构化 background_unavailable 拒绝（后台投递被应用丢弃）。
 
     只认结构化 error_code/error 字段且必须 is_error=True——绝不扫描 text 正文：
-    get_guide 等只读手册正文里就含 "background_unavailable" 字样，误判会给
+    只读工具的正文里可能出现 "background_unavailable" 字样，误判会给
     不接受 delivery_mode 的只读工具重发非法参数。
     """
     if not isinstance(data, dict) or not data.get("is_error"):
@@ -286,7 +288,7 @@ def _is_background_unavailable(data: Any) -> bool:
 # 只有真正的输入工具才接受 delivery_mode；只读/逃逸口工具永不升级。
 _FOREGROUND_CAPABLE = {
     "click", "double_click", "right_click", "drag", "type", "type_text",
-    "key", "press_key", "hotkey", "scroll", "set_value",
+    "key", "press_key", "hotkey", "hover", "scroll", "set_value",
 }
 
 
@@ -404,6 +406,13 @@ async def dispatch(
         args["count"] = 2
     elif action == "right_click":
         args["button"] = "right"
+    elif action == "hotkey":
+        # 0.87.0 移除 hotkey 工具：keys=["ctrl","t"] → press_key(key="t", modifiers=["ctrl"])
+        keys = args.pop("keys", None)
+        if isinstance(keys, (list, tuple)) and keys:
+            args.setdefault("key", str(keys[-1]))
+            if len(keys) > 1:
+                args.setdefault("modifiers", [str(k) for k in keys[:-1]])
     tool = _INPUT_TOOLS.get(action, action)
     # auto_foreground 是插件级意图，不传给驱动；由 _call_input 决定是否升级
     auto_foreground = bool(args.pop("auto_foreground", True))
@@ -550,6 +559,99 @@ async def high_level(
 # --------------------------------------------------------------------------
 
 
+def _extract_windows(listing: Any) -> list[dict[str, Any]]:
+    """从 list_windows 的结构化字段里取出窗口记录。"""
+    raw = listing.get("structured_json") or listing.get("structuredJson") if isinstance(listing, dict) else None
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError:
+            raw = None
+    if isinstance(raw, dict):
+        return raw.get("windows") or raw.get("_legacy_windows") or []
+    return []
+
+
+def _error_text(data: Any) -> str | None:
+    if isinstance(data, dict) and data.get("is_error"):
+        return str(data.get("text") or data.get("error_code") or data.get("error") or "驱动返回错误")
+    return None
+
+
+async def high_level_ext(
+    driver: Any, label: str, session_id: str, action: str, p: dict[str, Any]
+) -> str:
+    """menu / launch / layout：语义参数一次完成，减少低层观察与手搓工具名。"""
+    if action == "menu":
+        path = p.get("path")
+        if not isinstance(path, (list, tuple)) or not path:
+            raise ValueError("menu 需要 params.path（菜单路径数组，如 [\"Window\",\"Arrange\",\"Left\"]）")
+        pid, window_id = await _resolve_window(driver, label, p)
+        args = {"pid": pid, "window_id": window_id, "path": list(path), "session": label}
+        res = await _call_input(driver, "invoke_menu", args, bool(p.get("auto_foreground", True)))
+        err = _error_text(res)
+        if err:
+            raise ValueError(f"invoke_menu 失败: {err}")
+        verify = await _observe_for_session(driver, label, session_id, {
+            "pid": pid, "window_id": window_id, "include_screenshot": False, "max_elements": 100,
+        })
+        return (
+            f"已按菜单路径 {list(path)} 执行。\n执行结果：{render(res)}\n"
+            f"复验：{str(verify.get('text', ''))[:600]}"
+        )
+
+    if action == "launch":
+        name, launch_path = p.get("name"), p.get("path")
+        if not name and not launch_path:
+            raise ValueError("launch 需要 params.name（应用名）或 params.path（可执行文件路径）")
+        before = {(w.get("pid"), w.get("window_id")) for w in _extract_windows(
+            await _call(driver, "list_windows", {"session": label})
+        )}
+        args: dict[str, Any] = {"session": label}
+        if name:
+            args["name"] = name
+        if launch_path:
+            args["path"] = launch_path
+        for k in ("bundle_id", "aumid", "urls", "additional_arguments", "start_minimized"):
+            if k in p:
+                args[k] = p[k]
+        res = await _call(driver, "launch_app", args)
+        err = _error_text(res)
+        if err:
+            raise ValueError(f"launch_app 失败: {err}")
+        new_windows = [
+            w for w in _extract_windows(await _call(driver, "list_windows", {"session": label}))
+            if (w.get("pid"), w.get("window_id")) not in before
+            and w.get("pid") and w.get("window_id")
+        ]
+        lines = [
+            f"- {w.get('app_name') or w.get('app') or '?'} (pid {w.get('pid')}) "
+            f"\"{w.get('title', '?')}\" [window_id: {w.get('window_id')}]"
+            for w in new_windows[:10]
+        ]
+        suffix = ("新窗口：\n" + "\n".join(lines)) if lines else "未检测到新窗口（应用可能暂未开窗，稍后用 list_windows 查）"
+        return f"已启动 {name or launch_path}（隐藏启动、不抢焦点）。\n执行结果：{render(res)}\n{suffix}"
+
+    if action == "layout":
+        for k in ("x", "y", "width", "height"):
+            if p.get(k) is None:
+                raise ValueError(f"layout 需要 params.{k}（桌面坐标/尺寸）")
+        pid, window_id = await _resolve_window(driver, label, p)
+        args = {
+            "pid": pid, "window_id": window_id, "x": p["x"], "y": p["y"],
+            "width": p["width"], "height": p["height"], "session": label,
+        }
+        res = await _call(driver, "set_window_frame", args)
+        err = _error_text(res)
+        if err:
+            raise ValueError(f"set_window_frame 失败: {err}")
+        return (
+            f"已设置窗口 pid={pid} window_id={window_id} 框架为 "
+            f"x={p['x']} y={p['y']} {p['width']}x{p['height']}。\n执行结果：{render(res)}"
+        )
+    raise ValueError(f"未知高层动作: {action}")
+
+
 async def _handler(call: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     action = arguments.get("action", "")
     params = arguments.get("params") or {}
@@ -569,6 +671,9 @@ async def _handler(call: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         driver, label = await _RUNTIME.acquire(session_id)
         if action in ("find", "act"):
             out = await high_level(driver, label, session_id, action, params)
+            return ToolResult.text(out)
+        if action in ("menu", "launch", "layout"):
+            out = await high_level_ext(driver, label, session_id, action, params)
             return ToolResult.text(out)
         data = await dispatch(driver, label, session_id, action, params)
     except AmbiguousWindow as exc:
@@ -593,10 +698,12 @@ async def _handler(call: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         # 同时保留"未封装驱动工具可用原名透传"的能力（不提前白名单拦截）。
         if "unknown tool" in str(detail).lower():
             msg += (
-                "\n可用插件动作：高层 find/act；只读 list_apps/list_windows/observe/"
-                "get_window_state/get_accessibility_tree/list_tools/get_guide；"
-                "输入 click/double_click/right_click/drag/type/key/hotkey/scroll/set_value；"
-                "剪贴板 clipboard_read/clipboard_write。其它未封装的驱动工具可用原名直接作 action 传入。"
+                "\n可用插件动作：高层 find/act/menu/launch/layout；只读 list_apps/list_windows/"
+                "observe/get_window_state/get_accessibility_tree/list_tools；"
+                "输入 click/double_click/right_click/drag/hover/type/key/hotkey/scroll/set_value/"
+                "launch_app/kill_app/set_window_frame/bring_to_front；"
+                "剪贴板 clipboard_read/clipboard_write。其它未封装的驱动工具可用原名直接作 action 传入，"
+                "用 list_tools 查实时清单。"
             )
         return ToolResult.text(msg, is_error=True)
     return ToolResult.text(render(data))
@@ -632,8 +739,8 @@ class CuaComputerUsePlugin:
                 name=_TOOL_NAME,
                 description=(
                     "用 Cua Driver 操作已授权的桌面应用（AX 优先、默认后台投递、失败可自动升级前台、按会话隔离）。"
-                    "高层动作 act/find 可按元素名称语义操作、无需手搓 token；"
-                    "低层动作 observe/click/type/key/hotkey/set_value/clipboard_* 等作逃逸口。"
+                    "高层动作 act/find/menu/launch/layout 可按元素名、菜单路径或应用名语义操作、无需手搓 token；"
+                    "低层动作 observe/click/hover/type/key/hotkey/set_value/clipboard_* 等作逃逸口。"
                 ),
                 input_schema=_action_schema(),
                 handler=_handler,

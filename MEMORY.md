@@ -23,14 +23,14 @@ QwenPaw 桌面自动化工具插件，提供 `cua_computer_use` 工具。基于�
 
 ## 字段与语义
 
-- 工具 action 三族：**高层**（`find`/`act`，传名称/角色关键词，自动 观察→定位→执行→复验）+ 低层只读（`list_apps`/`list_windows`/`observe`/`get_window_state`/`get_accessibility_tree`/`list_tools`/`get_guide`）+ 低层输入（`click`/`double_click`/`right_click`/`drag`/`type`/`key`/`hotkey`/`scroll`/`set_value`/`clipboard_*`）。
+- 工具 action 三族：**高层**（`find`/`act` 按元素名、`menu` 按菜单路径、`launch` 按应用名并自动定位新窗口、`layout` 按桌面坐标设窗口框架；自动观察→定位/补全→执行→复验）+ 低层只读（`list_apps`/`list_windows`/`observe`/`get_window_state`/`get_accessibility_tree`/`list_tools`）+ 低层输入（`click`/`double_click`/`right_click`/`drag`/`hover`/`type`/`key`/`hotkey`/`scroll`/`set_value`/`launch_app`/`kill_app`/`set_window_frame`/`bring_to_front`/`clipboard_*`）。
 - `act` 参数：`action`（子动作，默认 click）、`target`（关键词）、`pid`/`window_id`、`pick`（多匹配消歧序号）、`value`（set_value/type 的值）；`find` 用 `query`。匹配按名称/角色子串、大小写不敏感；多匹配且无 `pick` → 报错列候选（fail-closed）。
-- 逃逸口：未封装的驱动工具直接把工具名作为 action 传入（如 `get_guide` 需 `params={"topic":"overview"}`，真实 topic = overview/drag/browser/permissions/batching/menus，手册正文里的 WORKFLOW.md 等文件名不是 topic）。驱动工具清单里没有 `call_tool` 这个名字。
+- 逃逸口：未封装的驱动工具直接把工具名作为 action 传入，参数以 `list_tools` 实时清单为准；驱动工具面随版本精简（0.87.0 为 37 个），清单里没有 `call_tool` 这个名字。
 - 观察入口：`observe` 不带 pid/window_id＝整屏截图；带则按窗口；`get_accessibility_tree` 带 pid/window_id＝仅无障碍树。`get_window_state` 要求 pid + window_id；dispatch 用 `list_windows` 自动补全，多窗口歧义时列候选报错（`AmbiguousWindow`），不瞎选。
 - 驱动软错误以返回值 `is_error=True` 传递（不抛异常），handler 必须显式上报为 `ERROR [action]`，不能静默塞进返回。
 - 返回格式**纯文本**：顶层 `text` 原样 + **结构化字段 `structured_json.text` 的真实载荷**（clipboard_read 的文本在这里，顶层只有摘要句）+ 末尾 `[截图] <path>` 附注；`list_tools` 只列工具名不吐授权策略大 JSON。text 超 12000 字符只裁 text 并标注。
 - 截图路径带会话短标 + 自增序号（中间 PNG 转为 webp 后删除，返回 `cua_cu_<short>_<n>.webp`），避免并行/跨调用覆盖（旧版写死 `cua_cu_shot.png`）。
-- 参数要点（旧版文档缺失，已补进 prompt/README）：输入动作多需 `pid`（部分要 window_id）；`key` 需 `key` 字符串、`hotkey` 需 `keys` 数组、`set_value` 需 `value`；`clipboard_read` 需 `include_text:true` 才返回文本（驱动 `ClipboardReadInput` 的必备参数）。
+- 参数要点：输入动作多需 `pid`（部分要 window_id）；`key` 需 `key` 字符串、`hotkey` 传 `keys` 数组（插件转为 `press_key` 的 `key` + `modifiers`）、`hover` 需窗口内 `x`/`y`、`set_value` 需 `value`；`clipboard_read` 需 `include_text:true` 才返回文本。截图默认 PNG→webp 保 `capture_id`（逃逸口 JPEG 不铸 `capture_id`）。
 
 ## 数据可得性与服务器
 
@@ -69,10 +69,11 @@ QwenPaw 桌面自动化工具插件，提供 `cua_computer_use` 工具。基于�
 - 驱动 `call_tool` 不显式 `start_session` 也能用（隐式 session），但插件仍给每个实例 `start_session(具名)` 以稳定 token——重复调用幂等、不破坏已有 snapshot。
 - 驱动的 snapshot/token 绑定 pid + 实例，不绑定具名 session；跨实例 token 报 "stale / session ends with that call"。
 - `StartSessionInput` 随驱动版本变动：0.87.0 仅接受 `session` / `cursor_badge`，旧版 `capture_scope` / `cursor_theme` / `cursor_motion` 已移除（传旧参数报 `TypeError`）；插件据此只兼容最新驱动。
+- 0.87.0 MCP 工具面由 61 精简到 37：`hotkey` / `get_guide` / `zoom` / `verify_state` / `move_cursor` 已移除（组合键改走 `press_key`）；插件已适配映射与文档。嵌入式 SDK 运行时无光标叠加渲染器，`set_agent_cursor` / `get_agent_cursor_state` 与 window-scope `hover` 报 unavailable，故不列为插件动作。
 
 ## 待定工作
 
-- 无阻塞项。若换机器/重装，需在对应 qwenpaw 环境预装 `cua-driver`（CLI 模式）或切桌面端自动装。
+- 若换机器/重装，需在对应 qwenpaw 环境预装 `cua-driver>=0.87.0`（CLI 模式）或切桌面端自动装。
 
 ## 改进历史
 
@@ -85,6 +86,7 @@ QwenPaw 桌面自动化工具插件，提供 `cua_computer_use` 工具。基于�
 - 四路无上下文对抗复审（代码逻辑/测试真实性/文档对齐/运行时边界）→ 修复 → 回验 → 定点回验闭环，全部 High 修复生效：幽灵元素（正则锚定）、误 invalidate+泄漏（校验错误不销毁会话、async shutdown、acquire 加锁）、get_guide 误升级（只认结构化错误且限定输入工具）、pick 序号错配、app_name 真实路径等。所有可泛化教训已蒸馏进知识库《桌面自动化与CuaDriver移植》。
 - 适配 cua-driver 0.87.0 的 `StartSessionInput` 参数移除，提高最低依赖到最新并只兼容最新；可泛化 API 变更经验见知识库《桌面自动化与CuaDriver移植》。
 - 操作指引从常驻系统提示词改为插件动态注册 skill（SDK 1.2 `SkillSpec`）：新增 `skills/cua-computer-use/SKILL.md`、删除工作区遗留旧 `computer-use` skill；可泛化机制见知识库《桌面自动化与CuaDriver移植》「操作指引注入」。
+- 适配 0.87.0 工具面（61→37）：hotkey 转 press_key 的 key+modifiers、逃逸口文档换现役工具；新增高层 menu/launch/layout 与 hover 等低层映射，实测嵌入式运行时无光标叠加渲染器故不列光标工具；截图保持 PNG→webp 保 capture_id。
 
 ## 约定
 

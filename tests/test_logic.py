@@ -243,6 +243,50 @@ def test_dispatch_key_maps_to_press_key():
     asyncio.run(P.dispatch(d, "label", "sess", "key", {"pid": 1, "key": "Enter"}))
     assert d.calls[-1][0] == "press_key"
 
+def test_dispatch_hotkey_maps_to_press_key_chord():
+    """0.87.0 移除 hotkey 工具：keys 数组须转成 press_key 的 key + modifiers。"""
+    d = FakeDriver()
+    asyncio.run(P.dispatch(d, "label", "sess", "hotkey", {"pid": 1, "keys": ["ctrl", "shift", "t"]}))
+    tool, args = d.calls[-1]
+    assert tool == "press_key"
+    assert args["key"] == "t" and args["modifiers"] == ["ctrl", "shift"]
+
+
+def test_high_level_menu_resolves_window_and_verifies():
+    d = FakeDriver()
+    out = asyncio.run(P.high_level_ext(d, "label", "sess", "menu", {"path": ["File", "Save"]}))
+    assert d.calls[0][0] == "list_windows"
+    assert d.calls[1][0] == "invoke_menu"
+    assert d.calls[1][1]["path"] == ["File", "Save"]
+    assert d.calls[1][1]["pid"] == 2592 and d.calls[1][1]["window_id"] == 66792
+    assert d.calls[2][0] == "get_window_state"
+    assert "已按菜单路径" in out
+
+
+def test_high_level_launch_reports_new_window():
+    class LaunchDriver(FakeDriver):
+        async def call_tool(self, tool, arguments_json):
+            res = await super().call_tool(tool, arguments_json)
+            if tool == "launch_app":
+                self.windows = self.windows + [
+                    {"pid": 777, "window_id": 888, "app": "notepad", "title": "记事本"}
+                ]
+                return self.tool_result
+            return res
+
+    d = LaunchDriver()
+    out = asyncio.run(P.high_level_ext(d, "label", "sess", "launch", {"name": "记事本"}))
+    assert ("launch_app", {"name": "记事本", "session": "label"}) in d.calls
+    assert "pid 777" in out and "window_id: 888" in out
+
+
+def test_high_level_layout_requires_dimensions():
+    d = FakeDriver()
+    with pytest.raises(ValueError, match="layout 需要 params.width"):
+        asyncio.run(P.high_level_ext(d, "label", "sess", "layout", {
+            "x": 0, "y": 0, "pid": 2592, "window_id": 66792,
+        }))
+
 
 def test_dispatch_window_completion():
     d = FakeDriver()
