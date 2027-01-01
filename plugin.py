@@ -74,14 +74,9 @@ class _DriverRuntime:
                 driver = CuaDriver.create()
                 self._drivers[session_id] = driver
             if label not in self._started:
+                # 0.87.0 起 StartSessionInput 仅保留 session / cursor_badge
                 await driver.start_session(
-                    StartSessionInput(
-                        session=label,
-                        capture_scope=None,
-                        cursor_theme=None,
-                        cursor_motion=None,
-                        cursor_badge=None,
-                    )
+                    StartSessionInput(session=label, cursor_badge=None)
                 )
                 self._started.add(label)
             return driver, label

@@ -13,7 +13,7 @@ QwenPaw 桌面自动化工具插件，提供 `cua_computer_use` 工具。基于�
 - **新 SDK 插件（v0.3.0 起）**：走 QwenPaw SDK 1.2（`plugin.json` 的 `sdk` 声明 tools/skills/logging），`PluginContext.register_tool(ToolSpec)` + `register_skills(SkillSpec)`，handler 签名 `(call: ToolContext, arguments) -> ToolResult`；`ToolContext.session_id` 提供会话标识。此前为旧 PluginApi。
 - `plugin.py`：插件入口 + 工具实现 + 驱动调用映射 + skill 动态注册。
 - 无 subprocess、无外部 Python：宿主进程内直接 `import cua_driver`（驱动装在 qwenpaw 环境）。
-- 依赖：`cua-driver>=0.73.7` 写在 `plugin.json` 的 `dependencies`；桌面端自动装，CLI 下需预装（见「已知边界」）。
+- 依赖：`cua-driver>=0.87.0` 写在 `plugin.json` 的 `dependencies`；桌面端自动装，CLI 下需预装（见「已知边界」）。只兼容最新，不向下兼容旧驱动。
 - 驱动调用统一走 `call_tool(tool_name, arguments_json)` 通用接口（不构造类型化 Input 对象）。
 - **driver 常驻**：`_DriverRuntime` 按 `session_id` 缓存独立 `CuaDriver` 实例（懒创建、出错重建、卸载时 `close()` 全部 shutdown）。不再每次工具调用 create+shutdown——那是旧版 token 必 stale 的根因。
 - **会话隔离的真实边界 = driver 实例**，不是具名 session（实测：具名 session 之间 token 可互相使用）。每会话一个实例 → token/snapshot 物理隔离。
@@ -50,7 +50,7 @@ QwenPaw 桌面自动化工具插件，提供 `cua_computer_use` 工具。基于�
 ## 测试与锚点
 
 - 实测锚点：`list_apps` 约 227~229 应用；`list_windows` 返回 Edge (msedge.exe, pid 2592, window_id 66792)；`observe` 整屏 2560x1600；零上下文子 agent 开箱可用性评分 5/5（v0.2.x）。驱动返回 text 长度锚点：输入回执/剪贴板 ~60–200、list_windows ~1.2k、get_guide 6–12k、get_window_state 完整树 18–24k（插件裁到 12000）、query 收窄 ~645、list_tools_json 原始约 235KB（插件已瘦身成工具名清单）。
-- 实测环境：QwenPaw 2.3.x（CLI/standalone）、Python 3.13.13、cua-driver 0.73.7、插件 SDK 1.2.0。
+- 实测环境：QwenPaw 2.3.x（CLI/standalone）、Python 3.13.13、cua-driver 0.87.0、插件 SDK 1.2.0。
 - 测试套件（v0.3.0）：`tests/` 三层——`test_logic.py`（fake driver 纯逻辑）、`test_sdk_host.py`（PluginTestHost 真实加载）、`test_integration.py`（真实驱动：token 跨调用存活、跨实例隔离、剪贴板往返，无桌面自动跳过）。
 - `PluginTestHost` 用法：`h=PluginTestHost(root); h._enter(); asyncio.run(h.load(ROOT)); ...; asyncio.run(h.close())`（无 `__enter__`，须手调 `_enter()`；`available_tools`/`build_prompt` 都是 async）。
 
@@ -68,6 +68,7 @@ QwenPaw 桌面自动化工具插件，提供 `cua_computer_use` 工具。基于�
 - **具名 session 不隔离 token（实测推翻原假设）**：cua-driver 的 `start_session` 具名 session 之间 element_token 可互相使用；真正隔离边界是 driver 实例（不同实例 token stale）。故 v0.3.0 改为每会话一个独立 driver 实例。
 - 驱动 `call_tool` 不显式 `start_session` 也能用（隐式 session），但插件仍给每个实例 `start_session(具名)` 以稳定 token——重复调用幂等、不破坏已有 snapshot。
 - 驱动的 snapshot/token 绑定 pid + 实例，不绑定具名 session；跨实例 token 报 "stale / session ends with that call"。
+- `StartSessionInput` 随驱动版本变动：0.87.0 仅接受 `session` / `cursor_badge`，旧版 `capture_scope` / `cursor_theme` / `cursor_motion` 已移除（传旧参数报 `TypeError`）；插件据此只兼容最新驱动。
 
 ## 待定工作
 
@@ -82,6 +83,7 @@ QwenPaw 桌面自动化工具插件，提供 `cua_computer_use` 工具。基于�
 - 前台投递决策（用户拍板）：默认后台投递、仅 `background_unavailable` 时自动升级 foreground 并标注，显式 `auto_foreground:false` 才禁用；不用 question_modal 征询（那是第三方插件不可用，UI 无选择会比静默失败更糟）。详见知识库《桌面自动化与CuaDriver移植》「前台投递与抢焦点」。
 - 截图强制 webp（用户拍板，不给格式选择）：驱动原生只写 PNG，插件用 Pillow 转 webp（只改编码不改尺寸→像素坐标不变）、清掉 text 里残留 png 行；Pillow 失败软降级保留 PNG。机制见「字段与语义」，可泛化教训见知识库。
 - 四路无上下文对抗复审（代码逻辑/测试真实性/文档对齐/运行时边界）→ 修复 → 回验 → 定点回验闭环，全部 High 修复生效：幽灵元素（正则锚定）、误 invalidate+泄漏（校验错误不销毁会话、async shutdown、acquire 加锁）、get_guide 误升级（只认结构化错误且限定输入工具）、pick 序号错配、app_name 真实路径等。所有可泛化教训已蒸馏进知识库《桌面自动化与CuaDriver移植》。
+- 适配 cua-driver 0.87.0 的 `StartSessionInput` 参数移除，提高最低依赖到最新并只兼容最新；可泛化 API 变更经验见知识库《桌面自动化与CuaDriver移植》。
 - 操作指引从常驻系统提示词改为插件动态注册 skill（SDK 1.2 `SkillSpec`）：新增 `skills/cua-computer-use/SKILL.md`、删除工作区遗留旧 `computer-use` skill；可泛化机制见知识库《桌面自动化与CuaDriver移植》「操作指引注入」。
 
 ## 约定
