@@ -49,7 +49,7 @@ QwenPaw 桌面自动化工具插件，提供 `cua_computer_use` 工具。基于�
 
 ## 测试与锚点
 
-- 实测锚点：`list_apps` 约 227~229 应用；`list_windows` 返回 Edge (msedge.exe, pid 2592, window_id 66792)；`observe` 整屏 2560x1600；零上下文子 agent 开箱可用性评分 5/5（v0.2.x）。驱动返回 text 长度锚点：输入回执/剪贴板 ~60–200、list_windows ~1.2k、get_guide 6–12k、get_window_state 完整树 18–24k（插件裁到 12000）、query 收窄 ~645、list_tools_json 原始约 235KB（插件已瘦身成工具名清单）。
+- 实测锚点：`list_apps` 约 227~229 应用；`list_windows` 返回 Edge (msedge.exe, pid 2592, window_id 66792)；`observe` 整屏 2560x1600；零上下文子 agent 开箱可用性评分 5/5（v0.2.x）。驱动返回 text 长度锚点：输入回执/剪贴板 ~60–200、list_windows ~1.2k、get_window_state 完整树 18–24k（插件裁到 12000）、query 收窄 ~645、list_tools_json 原始约 235KB（插件已瘦身成工具名清单）。
 - 实测环境：QwenPaw 2.3.x（CLI/standalone）、Python 3.13.13、cua-driver 0.87.0、插件 SDK 1.2.0。
 - 测试套件（v0.3.0）：`tests/` 三层——`test_logic.py`（fake driver 纯逻辑）、`test_sdk_host.py`（PluginTestHost 真实加载）、`test_integration.py`（真实驱动：token 跨调用存活、跨实例隔离、剪贴板往返，无桌面自动跳过）。
 - `PluginTestHost` 用法：`h=PluginTestHost(root); h._enter(); asyncio.run(h.load(ROOT)); ...; asyncio.run(h.close())`（无 `__enter__`，须手调 `_enter()`；`available_tools`/`build_prompt` 都是 async）。
@@ -92,5 +92,3 @@ QwenPaw 桌面自动化工具插件，提供 `cua_computer_use` 工具。基于�
 
 - 项目身份对外用通用词，不挂 ZCode/智谱/Tauri 品牌；出处写知识库，不写进插件公开文档。
 - 修改后先 validate + 本地实测，热装前确认仓库源码而非装机旧版。
-- 发版必带插件包：release 除 notes 外必须上传一个可安装 zip（命名 `qwenpaw-plugin-tool-cua_computer_use-<版本>.zip`），否则用户从 release 装不了。打包用 Python zipfile 按 `git ls-files -z` 原始相对路径写、正斜杠、无顶层目录、保留 `tests/` 层级；`Compress-Archive` 会拍平目录致 Zip Slip 拒装，禁用。v0.3.0 首版曾漏附，已补。
-
