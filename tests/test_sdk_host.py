@@ -27,10 +27,15 @@ def test_tool_registered(host):
     assert "cua_computer_use" in tools
 
 
-def test_prompt_registered(host):
+def test_skill_registered(host):
+    """操作指引由插件动态注册为 skill，不常驻系统提示词。"""
+    files = asyncio.run(host.skill_files(workspace_id="test"))
+    assert "cua-computer-use/SKILL.md" in files
+    text = asyncio.run(host.read_skill("cua-computer-use/SKILL.md", workspace_id="test"))
+    assert "cua_computer_use" in text
+    assert "act" in text and "find" in text
     prompt = asyncio.run(host.build_prompt(workspace_id="w", session_id="s"))
-    assert "cua_computer_use" in prompt
-    assert "act" in prompt and "find" in prompt
+    assert "推荐高层动作" not in prompt
 
 
 def test_tool_missing_action_rejected_by_schema(host):

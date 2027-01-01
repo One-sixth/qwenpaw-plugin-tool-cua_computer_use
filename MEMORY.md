@@ -10,15 +10,15 @@ QwenPaw 桌面自动化工具插件，提供 `cua_computer_use` 工具。基于�
 
 ## 架构与通道
 
-- **新 SDK 插件（v0.3.0 起）**：走 QwenPaw SDK 1.2（`plugin.json` 的 `sdk` 声明 tools/prompts/logging），`PluginContext.register_tool(ToolSpec)` + `register_prompt(PromptSpec)`，handler 签名 `(call: ToolContext, arguments) -> ToolResult`；`ToolContext.session_id` 提供会话标识。此前为旧 PluginApi。
-- `plugin.py`：插件入口 + 工具实现 + 驱动调用映射 + 常驻系统提示词指引。
+- **新 SDK 插件（v0.3.0 起）**：走 QwenPaw SDK 1.2（`plugin.json` 的 `sdk` 声明 tools/skills/logging），`PluginContext.register_tool(ToolSpec)` + `register_skills(SkillSpec)`，handler 签名 `(call: ToolContext, arguments) -> ToolResult`；`ToolContext.session_id` 提供会话标识。此前为旧 PluginApi。
+- `plugin.py`：插件入口 + 工具实现 + 驱动调用映射 + skill 动态注册。
 - 无 subprocess、无外部 Python：宿主进程内直接 `import cua_driver`（驱动装在 qwenpaw 环境）。
 - 依赖：`cua-driver>=0.73.7` 写在 `plugin.json` 的 `dependencies`；桌面端自动装，CLI 下需预装（见「已知边界」）。
 - 驱动调用统一走 `call_tool(tool_name, arguments_json)` 通用接口（不构造类型化 Input 对象）。
 - **driver 常驻**：`_DriverRuntime` 按 `session_id` 缓存独立 `CuaDriver` 实例（懒创建、出错重建、卸载时 `close()` 全部 shutdown）。不再每次工具调用 create+shutdown——那是旧版 token 必 stale 的根因。
 - **会话隔离的真实边界 = driver 实例**，不是具名 session（实测：具名 session 之间 token 可互相使用）。每会话一个实例 → token/snapshot 物理隔离。
 - 高层动作 `find` / `act`：传元素名称/角色关键词，内部 `get_window_state` → 解析树 → 子串匹配 →（act）点击 + 复验；多个匹配用 `pick` 消歧，不猜。低层动作保留作逃逸口。
-- 操作指引通过 SDK `register_prompt(PromptSpec)` 常驻系统提示词，随插件装卸出现/消失；无 skill 文件。
+- 操作指引随插件包内 `skills/cua-computer-use/SKILL.md` 动态注册，系统提示只注入 skill 名称与一行描述，正文按需加载。
 - `plugin.json` 声明 `qwenpaw_version` = `>=2.3.0, <2.99.0`（SDK 1.2 要求宿主 ≥2.3.0）。
 
 ## 字段与语义
@@ -56,9 +56,9 @@ QwenPaw 桌面自动化工具插件，提供 `cua_computer_use` 工具。基于�
 
 ## 工程约定
 
-- 全中文文档（README/plugin.json 描述/SKILL 曾有的指引/代码注释）。
+- 全中文文档（README/plugin.json 描述/随附 SKILL.md/代码注释）。
 - 工具名 `cua_computer_use` 故意避开 QwenPaw 官方 `computer_use`，防止冲突。
-- 系统提示词段落名 `cua-computer-use-usage`，锚点 workspace；新 SDK 用 `register_prompt(PromptSpec(text=...))` 注册常量文本（旧版是 `register_prompt_section` + try/except provider）。
+- 操作指引由 SDK `register_skills(SkillSpec(directory="skills", enabled_by_default=True, channels=("all",)))` 注册，`plugin.json` 声明 `sdk.capabilities` 含 `"skills"`；不再使用 `register_prompt` 常驻段落。
 
 ## 已知边界
 
@@ -78,10 +78,11 @@ QwenPaw 桌面自动化工具插件，提供 `cua_computer_use` 工具。基于�
 - 从 ZCode/trycua 逆向调研起步 → 确认 cua-driver 纯 Rust 独立、MIT、不需 Node/Tauri（见「已知边界」起因）。
 - 多次迭代打磨：改名去 ZCode 品牌、去外部 Python 依赖、平台描述补全、依赖缺失文案、skill 改常驻系统提示词、四路交叉复审修 4 项 MAJOR、子 agent 实体验证挖出并修 2 个 BLOCKER（观察参数不一致、JSON 腰斩）、返回改纯文本、补 qwenpaw 版本约束。细节见小窝知识库《桌面自动化与CuaDriver移植》与当天主题笔记（出处锚）。
 - v0.3.0：全面试用发现并修复 7 处不顺手（2 条 P0：token 跨调用必 stale、clipboard_read 文本丢失），迁移新 SDK 1.2、新增高层 find/act、driver 改按会话独立实例常驻。实测推翻原假设：具名 session 不隔离 token、隔离边界是 driver 实例（据此改方案，用户拍板）。
-- 多轮零上下文盲测反馈（均 4/5 以上）暴露的提示词缺口已补进 `_PROMPT_SECTION`/README：act 两层 action 写法、clipboard/element_token/hotkey 参数形态、多窗口带 window_id、树截断参数、get_guide topic、逃逸口工具（invoke_menu/run_steps/verify_state/zoom）。局限（设计边界，非 bug）：find/act 依赖 AX 元素名、浏览器里元素不存在就瘫；Chrome 后台按键被拒需前台。
+- 多轮零上下文盲测反馈（均 4/5 以上）暴露的提示词缺口已补进 `SKILL.md`/README：act 两层 action 写法、clipboard/element_token/hotkey 参数形态、多窗口带 window_id、树截断参数、get_guide topic、逃逸口工具（invoke_menu/run_steps/verify_state/zoom）。局限（设计边界，非 bug）：find/act 依赖 AX 元素名、浏览器里元素不存在就瘫；Chrome 后台按键被拒需前台。
 - 前台投递决策（用户拍板）：默认后台投递、仅 `background_unavailable` 时自动升级 foreground 并标注，显式 `auto_foreground:false` 才禁用；不用 question_modal 征询（那是第三方插件不可用，UI 无选择会比静默失败更糟）。详见知识库《桌面自动化与CuaDriver移植》「前台投递与抢焦点」。
 - 截图强制 webp（用户拍板，不给格式选择）：驱动原生只写 PNG，插件用 Pillow 转 webp（只改编码不改尺寸→像素坐标不变）、清掉 text 里残留 png 行；Pillow 失败软降级保留 PNG。机制见「字段与语义」，可泛化教训见知识库。
 - 四路无上下文对抗复审（代码逻辑/测试真实性/文档对齐/运行时边界）→ 修复 → 回验 → 定点回验闭环，全部 High 修复生效：幽灵元素（正则锚定）、误 invalidate+泄漏（校验错误不销毁会话、async shutdown、acquire 加锁）、get_guide 误升级（只认结构化错误且限定输入工具）、pick 序号错配、app_name 真实路径等。所有可泛化教训已蒸馏进知识库《桌面自动化与CuaDriver移植》。
+- 操作指引从常驻系统提示词改为插件动态注册 skill（SDK 1.2 `SkillSpec`）：新增 `skills/cua-computer-use/SKILL.md`、删除工作区遗留旧 `computer-use` skill；可泛化机制见知识库《桌面自动化与CuaDriver移植》「操作指引注入」。
 
 ## 约定
 

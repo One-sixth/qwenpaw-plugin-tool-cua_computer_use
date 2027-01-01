@@ -1,7 +1,7 @@
 {
   "id": "cua-computer-use",
   "name": "Cua Computer Use",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "tool",
   "qwenpaw_version": {
     "min": "2.3.0",
@@ -9,7 +9,7 @@
   },
   "sdk": {
     "version": "1.2.0",
-    "capabilities": ["tools", "prompts", "logging"]
+    "capabilities": ["tools", "skills", "logging"]
   },
   "description": "基于开源 Cua Driver 原生运行时的桌面自动化工具（AX 优先、默认后台投递、失败可自动升级前台、按会话隔离）。安装时自动装好 cua-driver 依赖，无需外部 Python。支持 Windows、macOS、Linux（glibc）。",
   "description_i18n": {

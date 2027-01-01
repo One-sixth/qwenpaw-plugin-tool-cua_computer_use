@@ -7,7 +7,7 @@
 ## 特点
 
 - **无需外部 Python、无需 Tauri 桌面端**：驱动是独立的原生包，由插件依赖自动安装到 QwenPaw 宿主环境，直接 import 使用
-- **新 SDK 插件**：走 QwenPaw SDK 1.2（声明式 `ToolSpec` / `PromptSpec`），工具调用带 `session_id`
+- **新 SDK 插件**：走 QwenPaw SDK 1.2（声明式 `ToolSpec` / `SkillSpec`），工具调用带 `session_id`；操作指引是插件随附的 skill，随插件装卸自动安装/清理
 - **按会话隔离**：每个会话一个独立 driver 实例——同会话内观察拿到的 `element_token` 可跨调用复用，不同会话的 token/snapshot 互不可见（这是驱动的真实隔离边界；具名 session 本身不隔离 token）
 - **高层动作**：`act` / `find` 按元素名称或角色定位，自动完成"观察 → 定位 → 执行 → 复验"，不必手搓 token
 - **后台输入优先**：默认不激活窗口、不移动你的鼠标；仅当后台投递被应用丢弃时才短暂抢焦点（发完自动恢复），可用 `auto_foreground:false` 禁用
@@ -70,7 +70,7 @@ get_window_state {...}             # 确认结果
 
 **AX 边界**：`find`/`act` 按无障碍树里的元素名匹配，而树只暴露应用主动提供的界面结构、不等于屏幕所见（浏览器里非活动标签、被折叠按钮都不在树里）。匹配不到时报错会列出可操作元素，可换关键词或改用低层 `get_window_state` 看截图后按坐标点击。
 
-**进阶技巧**（也已写进常驻系统提示词，供 agent 直接用）：
+**进阶技巧**（也已写进插件随附的 skill，按需加载）：
 - 完整 UI 树约 2 万字符、会被裁到 12000；用 `query:"关键词"` 可压到几百字符，高层 find/act 内部读完整树、只回匹配结果。
 - element_token 每次观察都会换 snapshot_id、旧 token 会显式公告失效；低层动作要在同一轮观察→点击，隔了调用就重新观察。高层 act 自动刷新无此问题。
 - 低层 click 只回 `Sent, effect not verified`，需再观察确认；高层 act 自带复验。
@@ -79,7 +79,7 @@ get_window_state {...}             # 确认结果
 - `list_tools` 已瘦身成工具名清单（原始工具定义约 235KB 不会吐出）；`get_guide` 手册 6k~12k 字符，按需查。
 - 逃逸口工具可直接当 action 传：`invoke_menu`（按菜单路径点，后台可用）、`run_steps`（多动作一次跑完）、`verify_state`、`zoom`；参数查 `get_guide`。
 
-操作指引通过 SDK `PromptSpec` 常驻系统提示词（注入在 workspace 锚点后），随插件装卸自动出现/消失。
+操作指引通过 SDK `SkillSpec` 注册插件包内 `skills/cua-computer-use/SKILL.md`，随插件装卸自动安装/清理；系统提示词只出现 skill 名称与一行描述，正文按需加载，不常驻占用提示词。
 
 ## 安全说明
 
@@ -93,7 +93,8 @@ get_window_state {...}             # 确认结果
 ```
 qwenpaw-plugin-tool-cua_computer_use/
 ├── plugin.json   # 清单（SDK 1.2 声明 + cua-driver 依赖）
-├── plugin.py     # 入口 + 工具实现 + 常驻指引
+├── plugin.py     # 入口 + 工具实现 + skill 动态注册
+├── skills/cua-computer-use/SKILL.md  # 随插件注册的操作指引（按需加载）
 ├── tests/        # 单元 / SDK 宿主 / 真实驱动集成测试
 ├── README.md     # 本文档
 └── MEMORY.md     # 项目记忆
@@ -106,5 +107,5 @@ python -m pytest tests/ -q
 ```
 
 - `test_logic.py`：纯逻辑层（fake driver），覆盖渲染、session 管理、树解析、dispatch 映射、高层动作
-- `test_sdk_host.py`：`PluginTestHost` 真实加载插件，验证工具/提示词注册与主要动作
+- `test_sdk_host.py`：`PluginTestHost` 真实加载插件，验证工具/skill 注册与主要动作
 - `test_integration.py`：真实驱动集成（需桌面会话），验证 token 跨调用存活、跨实例隔离、剪贴板往返；无桌面自动跳过
