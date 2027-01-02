@@ -15,22 +15,22 @@ QwenPaw 桌面自动化工具插件，提供 `cua_computer_use` 工具。基于�
 - 无 subprocess、无外部 Python：宿主进程内直接 `import cua_driver`（驱动装在 qwenpaw 环境）。
 - 依赖：`cua-driver>=0.87.0` 写在 `plugin.json` 的 `dependencies`；桌面端自动装，CLI 下需预装（见「已知边界」）。只兼容最新，不向下兼容旧驱动。
 - 驱动调用统一走 `call_tool(tool_name, arguments_json)` 通用接口（不构造类型化 Input 对象）。
-- **driver 常驻**：`_DriverRuntime` 按 `session_id` 缓存独立 `CuaDriver` 实例（懒创建、出错重建、卸载时 `close()` 全部 shutdown）。不再每次工具调用 create+shutdown——那是旧版 token 必 stale 的根因。
+- **driver 常驻**：`_DriverRuntime` 按 `session_id` 缓存独立 `CuaDriver` 实例（懒创建、出错重建、卸载时 `close()` 全部 shutdown）；失效重建加锁并按 driver 对象身份校验，避免误关并发新建实例。不再每次工具调用 create+shutdown——那是旧版 token 必 stale 的根因。
 - **会话隔离的真实边界 = driver 实例**，不是具名 session（实测：具名 session 之间 token 可互相使用）。每会话一个实例 → token/snapshot 物理隔离。
-- 高层动作 `find` / `act`：传元素名称/角色关键词，内部 `get_window_state` → 解析树 → 子串匹配 →（act）点击 + 复验；多个匹配用 `pick` 消歧，不猜。低层动作保留作逃逸口。
+- 高层动作 `find` / `act`：传元素名称/角色关键词，内部 `get_window_state` → 解析树 → 子串匹配 →（act）点击 + 复验；多个匹配用 `pick` 消歧，不猜。`menu` / `launch` / `layout` 分别按菜单路径、应用名与窗口框架一次完成并补窗口/复验。低层动作保留作逃逸口。
 - 操作指引随插件包内 `skills/cua-computer-use/SKILL.md` 动态注册，系统提示只注入 skill 名称与一行描述，正文按需加载。
 - `plugin.json` 声明 `qwenpaw_version` = `>=2.3.0, <2.99.0`（SDK 1.2 要求宿主 ≥2.3.0）。
 
 ## 字段与语义
 
-- 工具 action 三族：**高层**（`find`/`act` 按元素名、`menu` 按菜单路径、`launch` 按应用名并自动定位新窗口、`layout` 按桌面坐标设窗口框架；自动观察→定位/补全→执行→复验）+ 低层只读（`list_apps`/`list_windows`/`observe`/`get_window_state`/`get_accessibility_tree`/`list_tools`）+ 低层输入（`click`/`double_click`/`right_click`/`drag`/`hover`/`type`/`key`/`hotkey`/`scroll`/`set_value`/`launch_app`/`kill_app`/`set_window_frame`/`bring_to_front`/`clipboard_*`）。
+- 工具 action 三族：**高层**（`find`/`act` 按元素名、`menu` 按菜单路径、`launch` 按应用名并自动定位新窗口、`layout` 按桌面坐标设窗口框架；自动观察→定位/补全→执行→复验）+ 低层只读（`list_apps`/`list_windows`/`observe`/`get_window_state`/`get_accessibility_tree`/`list_tools`）+ 低层输入（`click`/`double_click`/`right_click`/`drag`/`hover`（仅 desktop scope）/`type`/`key`/`hotkey`/`scroll`/`set_value`/`launch_app`/`kill_app`/`set_window_frame`/`bring_to_front`/`clipboard_*`）。
 - `act` 参数：`action`（子动作，默认 click）、`target`（关键词）、`pid`/`window_id`、`pick`（多匹配消歧序号）、`value`（set_value/type 的值）；`find` 用 `query`。匹配按名称/角色子串、大小写不敏感；多匹配且无 `pick` → 报错列候选（fail-closed）。
 - 逃逸口：未封装的驱动工具直接把工具名作为 action 传入，参数以 `list_tools` 实时清单为准；驱动工具面随版本精简（0.87.0 为 37 个），清单里没有 `call_tool` 这个名字。
 - 观察入口：`observe` 不带 pid/window_id＝整屏截图；带则按窗口；`get_accessibility_tree` 带 pid/window_id＝仅无障碍树。`get_window_state` 要求 pid + window_id；dispatch 用 `list_windows` 自动补全，多窗口歧义时列候选报错（`AmbiguousWindow`），不瞎选。
 - 驱动软错误以返回值 `is_error=True` 传递（不抛异常），handler 必须显式上报为 `ERROR [action]`，不能静默塞进返回。
 - 返回格式**纯文本**：顶层 `text` 原样 + **结构化字段 `structured_json.text` 的真实载荷**（clipboard_read 的文本在这里，顶层只有摘要句）+ 末尾 `[截图] <path>` 附注；`list_tools` 只列工具名不吐授权策略大 JSON。text 超 12000 字符只裁 text 并标注。
 - 截图路径带会话短标 + 自增序号（中间 PNG 转为 webp 后删除，返回 `cua_cu_<short>_<n>.webp`），避免并行/跨调用覆盖（旧版写死 `cua_cu_shot.png`）。
-- 参数要点：输入动作多需 `pid`（部分要 window_id）；`key` 需 `key` 字符串、`hotkey` 传 `keys` 数组（插件转为 `press_key` 的 `key` + `modifiers`）、`hover` 需窗口内 `x`/`y`、`set_value` 需 `value`；`clipboard_read` 需 `include_text:true` 才返回文本。截图默认 PNG→webp 保 `capture_id`（逃逸口 JPEG 不铸 `capture_id`）。
+- 参数要点：输入动作多需 `pid`（部分要 window_id）；`key` 需 `key` 字符串、`hotkey` 传 `keys` 数组（严格校验后转 `press_key` 的 `key` + `modifiers`，修饰键仅 ctrl/shift/alt/win 及常见别名，拒绝纯修饰键与 `key`/`modifiers` 冲突）、`set_value` 需 `value`；`clipboard_read` 需 `include_text:true` 才返回文本。`hover` 仅 `scope:"desktop"` + `delivery_mode:"foreground"` 移动真实指针（坐标取 `get_desktop_state` 截图），默认 window-scope 在嵌入运行时不可用。观察参数与 0.87.0 `get_window_state` schema 逐字段对齐，已移除的 `capture_mode`/`max_dimension` 显式报错；截图默认 PNG→webp 保 `capture_id`，逃逸口 `screenshot_format:"jpeg"` 跳过转码且不铸 `capture_id`。
 
 ## 数据可得性与服务器
 
@@ -43,7 +43,7 @@ QwenPaw 桌面自动化工具插件，提供 `cua_computer_use` 工具。基于�
 ## 实用捷径
 
 - 验证改动务必读**仓库**源码，不要读装机目录（`~/.qwenpaw/plugins/cua-computer-use/`）——热装可能早于改动，装机版是旧代码，曾因此误判修复无效。
-- 热装命令：`qwenpaw plugin install <repo> --force`；卸载命令 `qwenpaw plugin uninstall cua-computer-use` 会交互询问，需喂 `y`。
+- 卸载命令 `qwenpaw plugin uninstall cua-computer-use` 会交互询问 `Uninstall plugin ...? [y/N]`，需喂 `y`；安装走干净插件包，勿用整仓库目录热装。
 - 观察大页面（浏览器）用 `query`/`max_elements` 收窄，否则驱动返回 PARTIAL TREE 警告。
 - Electron/自绘界面（VS Code 等）无障碍树只暴露标题栏按钮，是应用自身限制，非工具故障；截图仍完整。
 
